@@ -3,20 +3,34 @@ import express from "express";
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 
+import { verifyToken } from "../middleware/verify-token.js";
+import { verifyRole } from "../middleware/verify-role.js";
+
 const router = express.Router();
 
 const allowedFields = [
     "name",
+    "slug",
     "category",
     "description",
     "price",
     "minGuests",
     "maxGuests",
     "image",
+    "tag",
+    "features",
     "menuItems",
     "isFeatured",
     "isActive",
 ];
+
+// Build a URL-friendly slug from a package name
+const slugify = (value) =>
+    String(value)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
 
 // Escape special regex characters
 const escapeRegex = (value) => {
@@ -33,6 +47,7 @@ router.get("/", async (req, res) => {
             category,
             minPrice,
             maxPrice,
+            featured,
             sort = "newest",
         } = req.query;
 
@@ -76,6 +91,11 @@ router.get("/", async (req, res) => {
                 `^${escapeRegex(category.trim())}$`,
                 "i"
             );
+        }
+
+        // Filter featured packages
+        if (featured === "true") {
+            filter.isFeatured = true;
         }
 
         // Filter by minimum price
@@ -145,7 +165,7 @@ router.get("/", async (req, res) => {
 
         const totalPages = Math.ceil(totalPackages / limit);
 
-        // Calculate how many documents to skip
+        // Calculate documents to skip
         const skip = (page - 1) * limit;
 
         // Fetch packages
@@ -179,23 +199,18 @@ router.get("/", async (req, res) => {
     }
 });
 
-// Get single package
+// Get single package by slug or ObjectId
 router.get("/:id", async (req, res) => {
     try {
         const { id } = req.params;
 
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid package ID",
-            });
-        }
-
         const db = getDB();
 
-        const packageData = await db.collection("packages").findOne({
-            _id: new ObjectId(id),
-        });
+        const query = ObjectId.isValid(id)
+            ? { $or: [{ _id: new ObjectId(id) }, { slug: id }] }
+            : { slug: id };
+
+        const packageData = await db.collection("packages").findOne(query);
 
         if (!packageData) {
             return res.status(404).json({
@@ -218,170 +233,191 @@ router.get("/:id", async (req, res) => {
     }
 });
 
-// Create package
-router.post("/", async (req, res) => {
-    try {
-        const { name, category, price } = req.body;
+// Create package - Admin and Catering Manager only
+router.post(
+    "/",
+    verifyToken,
+    verifyRole("admin", "catering_manager"),
+    async (req, res) => {
+        try {
+            const { name, category, price } = req.body;
 
-        const numericPrice = Number(price);
+            const numericPrice = Number(price);
 
-        if (
-            !name?.trim() ||
-            !category?.trim() ||
-            price === undefined ||
-            !Number.isFinite(numericPrice) ||
-            numericPrice <= 0
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Name, category and valid price are required",
-            });
-        }
-
-        const packageData = {};
-
-        allowedFields.forEach((field) => {
-            if (req.body[field] !== undefined) {
-                packageData[field] = req.body[field];
-            }
-        });
-
-        packageData.price = numericPrice;
-        packageData.createdAt = new Date();
-        packageData.updatedAt = new Date();
-
-        const db = getDB();
-
-        const result = await db
-            .collection("packages")
-            .insertOne(packageData);
-
-        res.status(201).json({
-            success: true,
-            message: "Package created successfully",
-            data: {
-                _id: result.insertedId,
-                ...packageData,
-            },
-        });
-    } catch (error) {
-        console.error("Create package error:", error);
-
-        res.status(500).json({
-            success: false,
-            message: "Failed to create package",
-        });
-    }
-});
-
-// Update package
-router.put("/:id", async (req, res) => {
-    try {
-        const { id } = req.params;
-
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid package ID",
-            });
-        }
-
-        const updateData = {};
-
-        allowedFields.forEach((field) => {
-            if (req.body[field] !== undefined) {
-                updateData[field] = req.body[field];
-            }
-        });
-
-        if (Object.keys(updateData).length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "No valid fields provided for update",
-            });
-        }
-
-        if (updateData.price !== undefined) {
-            const numericPrice = Number(updateData.price);
-
-            if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+            if (
+                !name?.trim() ||
+                !category?.trim() ||
+                price === undefined ||
+                !Number.isFinite(numericPrice) ||
+                numericPrice <= 0
+            ) {
                 return res.status(400).json({
                     success: false,
-                    message: "Price must be a valid positive number",
+                    message: "Name, category and valid price are required",
                 });
             }
 
-            updateData.price = numericPrice;
-        }
+            const packageData = {};
 
-        updateData.updatedAt = new Date();
+            allowedFields.forEach((field) => {
+                if (req.body[field] !== undefined) {
+                    packageData[field] = req.body[field];
+                }
+            });
 
-        const db = getDB();
+            packageData.price = numericPrice;
 
-        const result = await db.collection("packages").updateOne(
-            { _id: new ObjectId(id) },
-            { $set: updateData }
-        );
+            if (!packageData.slug) {
+                packageData.slug = slugify(packageData.name);
+            }
 
-        if (result.matchedCount === 0) {
-            return res.status(404).json({
+            packageData.createdAt = new Date();
+            packageData.updatedAt = new Date();
+
+            const db = getDB();
+
+            const result = await db
+                .collection("packages")
+                .insertOne(packageData);
+
+            res.status(201).json({
+                success: true,
+                message: "Package created successfully",
+                data: {
+                    _id: result.insertedId,
+                    ...packageData,
+                },
+            });
+        } catch (error) {
+            console.error("Create package error:", error);
+
+            res.status(500).json({
                 success: false,
-                message: "Package not found",
+                message: "Failed to create package",
             });
         }
-
-        res.status(200).json({
-            success: true,
-            message: "Package updated successfully",
-        });
-    } catch (error) {
-        console.error("Update package error:", error);
-
-        res.status(500).json({
-            success: false,
-            message: "Failed to update package",
-        });
     }
-});
+);
 
-// Delete package
-router.delete("/:id", async (req, res) => {
-    try {
-        const { id } = req.params;
+// Update package - Admin and Catering Manager only
+router.put(
+    "/:id",
+    verifyToken,
+    verifyRole("admin", "catering_manager"),
+    async (req, res) => {
+        try {
+            const { id } = req.params;
 
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).json({
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid package ID",
+                });
+            }
+
+            const updateData = {};
+
+            allowedFields.forEach((field) => {
+                if (req.body[field] !== undefined) {
+                    updateData[field] = req.body[field];
+                }
+            });
+
+            if (Object.keys(updateData).length === 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "No valid fields provided for update",
+                });
+            }
+
+            if (updateData.price !== undefined) {
+                const numericPrice = Number(updateData.price);
+
+                if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Price must be a valid positive number",
+                    });
+                }
+
+                updateData.price = numericPrice;
+            }
+
+            updateData.updatedAt = new Date();
+
+            const db = getDB();
+
+            const result = await db.collection("packages").updateOne(
+                { _id: new ObjectId(id) },
+                { $set: updateData }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Package not found",
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: "Package updated successfully",
+            });
+        } catch (error) {
+            console.error("Update package error:", error);
+
+            res.status(500).json({
                 success: false,
-                message: "Invalid package ID",
+                message: "Failed to update package",
             });
         }
-
-        const db = getDB();
-
-        const result = await db.collection("packages").deleteOne({
-            _id: new ObjectId(id),
-        });
-
-        if (result.deletedCount === 0) {
-            return res.status(404).json({
-                success: false,
-                message: "Package not found",
-            });
-        }
-
-        res.status(200).json({
-            success: true,
-            message: "Package deleted successfully",
-        });
-    } catch (error) {
-        console.error("Delete package error:", error);
-
-        res.status(500).json({
-            success: false,
-            message: "Failed to delete package",
-        });
     }
-});
+);
+
+// Delete package - Admin and Catering Manager only
+router.delete(
+    "/:id",
+    verifyToken,
+    verifyRole("admin", "catering_manager"),
+    async (req, res) => {
+        try {
+            const { id } = req.params;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid package ID",
+                });
+            }
+
+            const db = getDB();
+
+            const result = await db.collection("packages").deleteOne({
+                _id: new ObjectId(id),
+            });
+
+            if (result.deletedCount === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Package not found",
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: "Package deleted successfully",
+            });
+        } catch (error) {
+            console.error("Delete package error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Failed to delete package",
+            });
+        }
+    }
+);
 
 export default router;
+
 
