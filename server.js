@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 
 import { connectToMongoDB } from "./config/db.js";
 import packagesRoutes from "./routes/packages.routes.js";
+import bookingsRoutes from "./routes/bookings.routes.js";
 
 dotenv.config();
 
@@ -29,6 +30,9 @@ app.get("/api/health", (req, res) => {
 
 // Packages API
 app.use("/api/packages", packagesRoutes);
+
+// Bookings API
+app.use("/api/bookings", bookingsRoutes);
 
 // Root route
 app.get("/", (req, res) => {
