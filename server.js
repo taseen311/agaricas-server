@@ -4,8 +4,10 @@ import cors from "cors";
 import dotenv from "dotenv";
 
 import { connectToMongoDB } from "./config/db.js";
+
 import packagesRoutes from "./routes/packages.routes.js";
 import bookingsRoutes from "./routes/bookings.routes.js";
+import usersRoutes from "./routes/users.routes.js";
 
 dotenv.config();
 
@@ -34,6 +36,9 @@ app.use("/api/packages", packagesRoutes);
 // Bookings API
 app.use("/api/bookings", bookingsRoutes);
 
+// Users API - Admin only
+app.use("/api/users", usersRoutes);
+
 // Root route
 app.get("/", (req, res) => {
     res.send("Agaricas Cloud Kitchen Server is running!");
@@ -55,4 +60,5 @@ async function startServer() {
 }
 
 startServer();
+
 
