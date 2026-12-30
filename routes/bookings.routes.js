@@ -11,123 +11,196 @@ const router = express.Router();
 const isValidEmail = (value) =>
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 
-// Submit a booking request - authenticated users only
-router.post("/", verifyToken, async (req, res) => {
-    try {
-        const {
-            name,
-            email,
-            phone,
-            eventDate,
-            location,
-            specialRequirements = "",
-            packageId,
-            guests,
-        } = req.body;
+// Allowed booking status transitions
+const statusTransitions = {
+    pending: ["confirmed", "rejected"],
+    confirmed: ["preparing"],
+    preparing: ["in_progress"],
+    in_progress: ["completed"],
+    completed: [],
+    rejected: [],
+};
 
-        const numericGuests = Number(guests);
+const validStatuses = Object.keys(statusTransitions);
 
-        if (
-            !name?.trim() ||
-            !email?.trim() ||
-            !phone?.trim() ||
-            !eventDate ||
-            !location?.trim() ||
-            !packageId?.trim()
-        ) {
-            return res.status(400).json({
+// Create a booking request
+router.post(
+    "/",
+    verifyToken,
+    verifyRole("customer"),
+    async (req, res) => {
+        try {
+            const {
+                name,
+                email,
+                phone,
+                eventDate,
+                location,
+                specialRequirements = "",
+                packageId,
+                guests,
+            } = req.body;
+
+            const numericGuests = Number(guests);
+
+            if (
+                !name?.trim() ||
+                !email?.trim() ||
+                !phone?.trim() ||
+                !eventDate ||
+                !location?.trim() ||
+                !packageId?.trim()
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "All required booking fields must be provided",
+                });
+            }
+
+            if (!isValidEmail(email.trim())) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid email address",
+                });
+            }
+
+            if (
+                !Number.isInteger(numericGuests) ||
+                numericGuests < 1 ||
+                numericGuests > 100000
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid guest count",
+                });
+            }
+
+            const parsedDate = new Date(`${eventDate}T00:00:00.000Z`);
+
+            if (
+                Number.isNaN(parsedDate.getTime()) ||
+                parsedDate.toISOString().slice(0, 10) !== eventDate
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid event date",
+                });
+            }
+
+            const today = new Date();
+            today.setUTCHours(0, 0, 0, 0);
+
+            if (parsedDate < today) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Event date cannot be in the past",
+                });
+            }
+
+            const db = getDB();
+
+            // Find the package using its ID or slug
+            const packageQuery = ObjectId.isValid(packageId)
+                ? {
+                    $or: [
+                        { _id: new ObjectId(packageId) },
+                        { slug: packageId },
+                    ],
+                }
+                : { slug: packageId };
+
+            const packageData = await db
+                .collection("packages")
+                .findOne(packageQuery);
+
+            if (!packageData) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Package not found",
+                });
+            }
+
+            if (packageData.isActive === false) {
+                return res.status(400).json({
+                    success: false,
+                    message: "This package is currently unavailable",
+                });
+            }
+
+            if (
+                numericGuests < packageData.minGuests ||
+                numericGuests > packageData.maxGuests
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Guest count must be between ${packageData.minGuests} and ${packageData.maxGuests}`,
+                });
+            }
+
+            const price = Number(packageData.price);
+
+            if (!Number.isFinite(price) || price < 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Package pricing is currently unavailable",
+                });
+            }
+
+            const now = new Date();
+
+            const booking = {
+                userId: req.user.id,
+                userEmail: req.user.email,
+
+                name: name.trim(),
+                email: email.trim(),
+                phone: phone.trim(),
+
+                eventDate: parsedDate,
+                location: location.trim(),
+                specialRequirements: String(
+                    specialRequirements
+                ).trim(),
+
+                packageId: packageData._id,
+                packageSlug: packageData.slug || packageId,
+                packageName: packageData.name,
+
+                pricePerPerson: price,
+                guests: numericGuests,
+                estimatedTotal: price * numericGuests,
+
+                status: "pending",
+                paymentStatus: "unpaid",
+
+                createdAt: now,
+                updatedAt: now,
+            };
+
+            const result = await db
+                .collection("bookings")
+                .insertOne(booking);
+
+            return res.status(201).json({
+                success: true,
+                message: "Booking request submitted",
+                data: {
+                    _id: result.insertedId,
+                    ...booking,
+                },
+            });
+        } catch (error) {
+            console.error("Create booking error:", error);
+
+            return res.status(500).json({
                 success: false,
-                message:
-                    "Name, email, phone, event date, location and package are required",
+                message: "Failed to submit booking",
             });
         }
-
-        if (!isValidEmail(email.trim())) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid email address",
-            });
-        }
-
-        if (!Number.isInteger(numericGuests) || numericGuests < 1 || numericGuests > 100000) {
-            return res.status(400).json({
-                success: false,
-                message: "Guest count must be between 1 and 100000",
-            });
-        }
-
-        const parsedDate = new Date(eventDate);
-
-        if (Number.isNaN(parsedDate.getTime())) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid event date",
-            });
-        }
-
-        const db = getDB();
-
-        // Resolve the package so name and pricing come from the database,
-        // not from the client
-        const packageQuery = ObjectId.isValid(packageId)
-            ? { $or: [{ _id: new ObjectId(packageId) }, { slug: packageId }] }
-            : { slug: packageId };
-
-        const packageData = await db
-            .collection("packages")
-            .findOne(packageQuery);
-
-        if (!packageData) {
-            return res.status(404).json({
-                success: false,
-                message: "Package not found",
-            });
-        }
-
-        const now = new Date();
-
-        const booking = {
-            userId: req.user.id,
-            userEmail: req.user.email,
-            name: name.trim(),
-            email: email.trim(),
-            phone: phone.trim(),
-            eventDate: parsedDate,
-            location: location.trim(),
-            specialRequirements: String(specialRequirements).trim(),
-            packageId: packageData._id,
-            packageSlug: packageData.slug || packageId,
-            packageName: packageData.name,
-            guests: numericGuests,
-            estimatedTotal: packageData.price * numericGuests,
-            status: "pending",
-            createdAt: now,
-            updatedAt: now,
-        };
-
-        const result = await db
-            .collection("bookings")
-            .insertOne(booking);
-
-        res.status(201).json({
-            success: true,
-            message: "Booking request submitted",
-            data: {
-                _id: result.insertedId,
-                ...booking,
-            },
-        });
-    } catch (error) {
-        console.error("Create booking error:", error);
-
-        res.status(500).json({
-            success: false,
-            message: "Failed to submit booking",
-        });
     }
-});
+);
 
-// Current user's bookings
+// Get current customer's bookings
 router.get("/my", verifyToken, async (req, res) => {
     try {
         const db = getDB();
@@ -138,21 +211,21 @@ router.get("/my", verifyToken, async (req, res) => {
             .sort({ createdAt: -1 })
             .toArray();
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             data: bookings,
         });
     } catch (error) {
-        console.error("Fetch bookings error:", error);
+        console.error("Fetch my bookings error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Failed to fetch bookings",
         });
     }
 });
 
-// All bookings - Admin and Catering Manager only
+// Get all bookings - Admin and Catering Manager
 router.get(
     "/",
     verifyToken,
@@ -163,7 +236,14 @@ router.get(
 
             const filter = {};
 
-            if (status && ["pending", "confirmed", "rejected", "completed"].includes(status)) {
+            if (status) {
+                if (!validStatuses.includes(status)) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Invalid booking status",
+                    });
+                }
+
                 filter.status = status;
             }
 
@@ -176,14 +256,14 @@ router.get(
                 .limit(100)
                 .toArray();
 
-            res.status(200).json({
+            return res.status(200).json({
                 success: true,
                 data: bookings,
             });
         } catch (error) {
             console.error("Fetch all bookings error:", error);
 
-            res.status(500).json({
+            return res.status(500).json({
                 success: false,
                 message: "Failed to fetch bookings",
             });
@@ -191,4 +271,87 @@ router.get(
     }
 );
 
+// Update booking status - Admin and Catering Manager
+router.patch(
+    "/:id/status",
+    verifyToken,
+    verifyRole("admin", "catering_manager"),
+    async (req, res) => {
+        try {
+            const { id } = req.params;
+            const { status } = req.body;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid booking ID",
+                });
+            }
+
+            if (!validStatuses.includes(status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid booking status",
+                });
+            }
+
+            const db = getDB();
+            const bookingsCollection = db.collection("bookings");
+
+            const booking = await bookingsCollection.findOne({
+                _id: new ObjectId(id),
+            });
+
+            if (!booking) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Booking not found",
+                });
+            }
+
+            const allowedNextStatuses =
+                statusTransitions[booking.status] || [];
+
+            if (!allowedNextStatuses.includes(status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Cannot change booking status from ${booking.status} to ${status}`,
+                });
+            }
+
+            const now = new Date();
+
+            await bookingsCollection.updateOne(
+                { _id: new ObjectId(id) },
+                {
+                    $set: {
+                        status,
+                        updatedAt: now,
+                        statusUpdatedAt: now,
+                        updatedBy: req.user.id,
+                    },
+                }
+            );
+
+            const updatedBooking = await bookingsCollection.findOne({
+                _id: new ObjectId(id),
+            });
+
+            return res.status(200).json({
+                success: true,
+                message: "Booking status updated successfully",
+                data: updatedBooking,
+            });
+        } catch (error) {
+            console.error("Update booking status error:", error);
+
+            return res.status(500).json({
+                success: false,
+                message: "Failed to update booking status",
+            });
+        }
+    }
+);
+
 export default router;
+
