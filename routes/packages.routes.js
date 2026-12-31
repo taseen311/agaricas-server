@@ -392,6 +392,19 @@ router.delete(
 
             const db = getDB();
 
+            // Prevent deleting packages that have existing booking records
+            const existingBookingCount = await db
+                .collection("bookings")
+                .countDocuments({ packageId: new ObjectId(id) });
+
+            if (existingBookingCount > 0) {
+                return res.status(409).json({
+                    success: false,
+                    message:
+                        "This package cannot be deleted because it has existing booking records. Set it to inactive instead.",
+                });
+            }
+
             const result = await db.collection("packages").deleteOne({
                 _id: new ObjectId(id),
             });

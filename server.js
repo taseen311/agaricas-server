@@ -1,28 +1,45 @@
-
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 
 import { connectToMongoDB } from "./config/db.js";
 
 import packagesRoutes from "./routes/packages.routes.js";
 import bookingsRoutes from "./routes/bookings.routes.js";
 import usersRoutes from "./routes/users.routes.js";
-
-dotenv.config();
+import assistantRoutes from "./routes/assistant.routes.js";
+import paymentsRoutes from "./routes/payments.routes.js";
+import analyticsRoutes from "./routes/analytics.routes.js";
 
 const app = express();
 
+// Allow comma-separated origins from CLIENT_URL plus local dev
+const allowedOrigins = [
+    "http://localhost:3000",
+    ...(process.env.CLIENT_URL || "")
+        .split(",")
+        .map((origin) => origin.trim().replace(/\/+$/, ""))
+        .filter(Boolean),
+];
+
 app.use(
     cors({
-        origin: "http://localhost:3000",
+        origin(origin, callback) {
+            // Allow non-browser requests (SSLCOMMERZ callbacks, curl, health checks)
+            if (!origin) return callback(null, true);
+            const normalized = origin.replace(/\/+$/, "");
+            if (allowedOrigins.includes(normalized)) {
+                return callback(null, true);
+            }
+            return callback(new Error(`Origin ${origin} not allowed by CORS`));
+        },
         credentials: true,
     })
 );
 
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
-// Health check API
 app.get("/api/health", (req, res) => {
     res.status(200).json({
         success: true,
@@ -30,18 +47,34 @@ app.get("/api/health", (req, res) => {
     });
 });
 
-// Packages API
 app.use("/api/packages", packagesRoutes);
-
-// Bookings API
 app.use("/api/bookings", bookingsRoutes);
-
-// Users API - Admin only
 app.use("/api/users", usersRoutes);
+app.use("/api/assistant", assistantRoutes);
+app.use("/api/payments", paymentsRoutes);
+app.use("/api/analytics", analyticsRoutes);
 
-// Root route
 app.get("/", (req, res) => {
     res.send("Agaricas Cloud Kitchen Server is running!");
+});
+
+// 404 handler for unknown routes
+app.use((req, res) => {
+    res.status(404).json({
+        success: false,
+        message: `Route ${req.method} ${req.originalUrl} not found`,
+    });
+});
+
+// Global error handler
+app.use((err, req, res, next) => {
+    console.error("Unhandled server error:", err.message);
+    if (res.headersSent) return next(err);
+    const status = err.message?.includes("CORS") ? 403 : 500;
+    return res.status(status).json({
+        success: false,
+        message: err.message || "Internal server error",
+    });
 });
 
 const PORT = process.env.PORT || 5000;
@@ -60,5 +93,6 @@ async function startServer() {
 }
 
 startServer();
+
 
 

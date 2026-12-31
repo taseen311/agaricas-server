@@ -13,12 +13,13 @@ const isValidEmail = (value) =>
 
 // Allowed booking status transitions
 const statusTransitions = {
-    pending: ["confirmed", "rejected"],
+    pending: ["confirmed", "rejected", "cancelled"],
     confirmed: ["preparing"],
     preparing: ["in_progress"],
     in_progress: ["completed"],
     completed: [],
     rejected: [],
+    cancelled: [],
 };
 
 const validStatuses = Object.keys(statusTransitions);
@@ -225,11 +226,11 @@ router.get("/my", verifyToken, async (req, res) => {
     }
 });
 
-// Get all bookings - Admin and Catering Manager
+// Get all bookings - Admin and Managers
 router.get(
     "/",
     verifyToken,
-    verifyRole("admin", "catering_manager"),
+    verifyRole("admin", "manager", "catering_manager"),
     async (req, res) => {
         try {
             const { status } = req.query;
@@ -271,11 +272,11 @@ router.get(
     }
 );
 
-// Update booking status - Admin and Catering Manager
+// Update booking status - Admin and Managers
 router.patch(
     "/:id/status",
     verifyToken,
-    verifyRole("admin", "catering_manager"),
+    verifyRole("admin", "manager", "catering_manager"),
     async (req, res) => {
         try {
             const { id } = req.params;
@@ -353,5 +354,71 @@ router.patch(
     }
 );
 
-export default router;
+// Cancel a pending booking - owning Customer only
+router.patch("/:id/cancel", verifyToken, async (req, res) => {
+    try {
+        const { id } = req.params;
 
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid booking ID",
+            });
+        }
+
+        const db = getDB();
+        const bookingsCollection = db.collection("bookings");
+
+        const booking = await bookingsCollection.findOne({
+            _id: new ObjectId(id),
+            userId: req.user.id,
+        });
+
+        if (!booking) {
+            return res.status(404).json({
+                success: false,
+                message: "Booking not found",
+            });
+        }
+
+        if (booking.status !== "pending") {
+            return res.status(400).json({
+                success: false,
+                message: "Only pending bookings can be cancelled",
+            });
+        }
+
+        const now = new Date();
+
+        await bookingsCollection.updateOne(
+            { _id: new ObjectId(id), userId: req.user.id },
+            {
+                $set: {
+                    status: "cancelled",
+                    updatedAt: now,
+                    statusUpdatedAt: now,
+                    updatedBy: req.user.id,
+                },
+            }
+        );
+
+        const updatedBooking = await bookingsCollection.findOne({
+            _id: new ObjectId(id),
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Booking cancelled successfully",
+            data: updatedBooking,
+        });
+    } catch (error) {
+        console.error("Cancel booking error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to cancel booking",
+        });
+    }
+});
+
+export default router;
