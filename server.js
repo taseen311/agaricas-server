@@ -19,7 +19,7 @@ const app = express();
 
 // Allow comma-separated origins from CLIENT_URL plus local dev
 const allowedOrigins = [
-    "http://localhost:3000",
+    "https://agaricas-clientagaricas-cloud-kitch.vercel.app",
     ...(process.env.CLIENT_URL || "")
         .split(",")
         .map((origin) => origin.trim().replace(/\/+$/, ""))

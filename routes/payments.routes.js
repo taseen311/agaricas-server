@@ -13,8 +13,8 @@ const gatewayBase = isLive
     ? "https://securepay.sslcommerz.com"
     : "https://sandbox.sslcommerz.com";
 
-const serverURL = process.env.SERVER_URL || "http://localhost:5000";
-const clientURL = process.env.CLIENT_URL || "http://localhost:3000";
+const serverURL = process.env.SERVER_URL || "https://agaricas-server.vercel.app";
+const clientURL = process.env.CLIENT_URL || "https://agaricas-clientagaricas-cloud-kitch.vercel.app";
 
 const credentialsReady = () =>
     Boolean(
