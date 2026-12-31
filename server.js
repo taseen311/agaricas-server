@@ -47,6 +47,20 @@ app.get("/api/health", (req, res) => {
     });
 });
 
+// Ensure MongoDB is connected before handling API requests (needed for serverless cold starts)
+app.use("/api", async (req, res, next) => {
+    try {
+        await connectToMongoDB();
+        next();
+    } catch (error) {
+        console.error("Database connection middleware error:", error.message);
+        return res.status(500).json({
+            success: false,
+            message: "Database connection failed",
+        });
+    }
+});
+
 app.use("/api/packages", packagesRoutes);
 app.use("/api/bookings", bookingsRoutes);
 app.use("/api/users", usersRoutes);
@@ -92,7 +106,12 @@ async function startServer() {
     }
 }
 
-startServer();
+// Only listen locally; Vercel invokes the exported Express app as a serverless function
+if (!process.env.VERCEL) {
+    startServer();
+}
+
+export default app;
 
 
 

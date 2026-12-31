@@ -1,33 +1,38 @@
-
-import dotenv from "dotenv";
-
-dotenv.config();
-
+import "dotenv/config";
 import { MongoClient } from "mongodb";
 
-const uri = process.env.MONGODB_URI;
-
-if (!uri) {
-    throw new Error("MONGODB_URI is missing from environment variables");
-}
-
-const client = new MongoClient(uri);
-
+let client;
 let database;
+let connectionPromise;
 
 export async function connectToMongoDB() {
-    try {
-        await client.connect();
-
-        database = client.db(process.env.DB_NAME);
-
-        console.log("Successfully connected to MongoDB!");
-
+    if (database) {
         return database;
-    } catch (error) {
-        console.error("MongoDB connection failed:", error);
-        throw error;
     }
+
+    const uri = process.env.MONGODB_URI;
+
+    if (!uri) {
+        throw new Error("MONGODB_URI is missing from environment variables");
+    }
+
+    if (!connectionPromise) {
+        client = new MongoClient(uri);
+        connectionPromise = client
+            .connect()
+            .then(() => {
+                database = client.db(process.env.DB_NAME);
+                console.log("Successfully connected to MongoDB!");
+                return database;
+            })
+            .catch((error) => {
+                connectionPromise = null;
+                console.error("MongoDB connection failed:", error);
+                throw error;
+            });
+    }
+
+    return connectionPromise;
 }
 
 export function getDB() {
@@ -39,6 +44,11 @@ export function getDB() {
 }
 
 export async function disconnectFromMongoDB() {
-    await client.close();
+    if (client) {
+        await client.close();
+        client = null;
+        database = null;
+        connectionPromise = null;
+    }
 }
 

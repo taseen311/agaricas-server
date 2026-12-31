@@ -2,10 +2,24 @@ import "dotenv/config";
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-// Better Auth public key endpoint
-const JWKS = createRemoteJWKSet(
-    new URL(process.env.AUTH_JWKS_URL)
-);
+// Lazily initialize Better Auth JWKS client so missing env vars don't crash startup
+let jwks;
+let jwksUrl;
+
+function getJWKS() {
+    const currentUrl = process.env.AUTH_JWKS_URL;
+
+    if (!currentUrl) {
+        throw new Error("AUTH_JWKS_URL is missing from environment variables");
+    }
+
+    if (!jwks || jwksUrl !== currentUrl) {
+        jwks = createRemoteJWKSet(new URL(currentUrl));
+        jwksUrl = currentUrl;
+    }
+
+    return jwks;
+}
 
 // Verify authenticated user
 export async function verifyToken(req, res, next) {
@@ -21,7 +35,7 @@ export async function verifyToken(req, res, next) {
 
         const token = authHeader.split(" ")[1];
 
-        const { payload } = await jwtVerify(token, JWKS, {
+        const { payload } = await jwtVerify(token, getJWKS(), {
             issuer: process.env.AUTH_ISSUER,
             audience: process.env.BETTER_AUTH_URL,
         });
