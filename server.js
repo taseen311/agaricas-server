@@ -1,6 +1,10 @@
-import "dotenv/config";
 import express from "express";
 import cors from "cors";
+
+if (!process.env.VERCEL) {
+    const dotenv = await import("dotenv");
+    dotenv.config();
+}
 
 import { connectToMongoDB } from "./config/db.js";
 

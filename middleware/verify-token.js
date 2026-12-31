@@ -1,5 +1,3 @@
-import "dotenv/config";
-
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 // Lazily initialize Better Auth JWKS client so missing env vars don't crash startup
